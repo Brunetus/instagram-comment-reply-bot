@@ -47,7 +47,8 @@ _FORBIDDEN = re.compile(r"—|zero cod(e|ing)|no coding background|can'?t (read 
                         r"never written a line|don'?t (know how to )?code|i'?ll (dm|send|email|message)|dm'?e?d you|dm me|dm you|"
                         r"check your dm|sent you|sending you|message me|inbox me|link below|link in bio|"
                         r"\b(i will|i can|let me|gonna|going to)\s+(dm|send|email|message|share|drop|shoot)\b|"
-                        r"i'?ll (share|drop|shoot|post the link)|\bin (your|the) dms?\b", re.I)
+                        r"i'?ll (share|drop|shoot|post the link)|\bin (your|the) dms?\b|"
+                        r"\b20x max\b|\bmax 20x\b", re.I)   # 2026-12-06: the plan is "Claude Ultra" now
 
 
 def content_violation(text):
