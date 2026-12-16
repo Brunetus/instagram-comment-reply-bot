@@ -561,7 +561,7 @@ def dm_rule_for(cm, m):
         if r["reel"] != m.get("shortcode"):
             continue
         for kw in r["keywords"]:
-            if re.search(rf"(?<![\w@#]){re.escape(kw)}(?!\w)", text, re.I):
+            if re.search(rf"(?<![\w@]){re.escape(kw)}(?!\w)", text, re.I):
                 return r, kw
     return None
 
