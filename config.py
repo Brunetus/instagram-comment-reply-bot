@@ -67,3 +67,11 @@ BACKFILL_PER_POLL = max(1, int(env("BACKFILL_PER_POLL", "40")))
 _FLAG_DEFAULT = ("DdQBUIRuSRM:one thing,Dd-Ss2PI0PB:localhost to .com,"
                  "DddHvD5OgIa:question for the men,DdxZCCmR8i0:greenest flag")
 FLAGSHIP = dict(x.split(":", 1) for x in env("FLAGSHIP", _FLAG_DEFAULT).split(",") if x.strip())
+
+# Keyword DMs (2026-12-16, Marc): a comment with a rule's keyword on a rule's reel gets one Private Reply DM
+# with "the package", then a short public reply. Rules live in dm_rules.json; an empty list means no DMs at all.
+DM_RULES_FILE = env("DM_RULES_FILE", os.path.join(os.path.dirname(__file__), "dm_rules.json"))
+DM_DEFAULT_TEXT = env("DM_DEFAULT_TEXT", "here you go 🙌 https://apps.apple.com/ca/app/eclip-short-clips/id6805626398")
+# the public reply rotates so Instagram never sees the same text a hundred times
+DM_DEFAULT_REPLIES = [x.strip() for x in env("DM_DEFAULT_REPLIES", "sent 🙌 check your DMs (or message requests)|"
+                      "just sent it, check your DMs 🙌|sent! might be in your message requests 👀").split("|") if x.strip()]
