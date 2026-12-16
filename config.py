@@ -72,4 +72,6 @@ FLAGSHIP = dict(x.split(":", 1) for x in env("FLAGSHIP", _FLAG_DEFAULT).split(",
 # with "the package", then a short public reply. Rules live in dm_rules.json; an empty list means no DMs at all.
 DM_RULES_FILE = env("DM_RULES_FILE", os.path.join(os.path.dirname(__file__), "dm_rules.json"))
 DM_DEFAULT_TEXT = env("DM_DEFAULT_TEXT", "here you go 🙌 https://apps.apple.com/ca/app/eclip-short-clips/id6805626398")
-DM_DEFAULT_REPLY = env("DM_DEFAULT_REPLY", "sent 🙌 check your DMs (or message requests)")
+# the public reply rotates so Instagram never sees the same text a hundred times
+DM_DEFAULT_REPLIES = [x.strip() for x in env("DM_DEFAULT_REPLIES", "sent 🙌 check your DMs (or message requests)|"
+                      "just sent it, check your DMs 🙌|sent! might be in your message requests 👀").split("|") if x.strip()]

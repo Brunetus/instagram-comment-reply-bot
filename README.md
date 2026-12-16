@@ -51,14 +51,17 @@ Pinned cards are the review queue: every card still waiting on Marcus is pinned 
 ## Keyword DMs (comment a word, get the link)
 `dm_rules.json` is a list of rules Marcus sets per reel:
 ```json
-[{"reel": "Dg5sCGyt9DW", "keywords": ["ECLIP"], "dm": "here you go 🙌 <link>", "reply": "sent 🙌 check your DMs (or message requests)"}]
+[{"reel": "Dg5sCGyt9DW", "keywords": ["ECLIP"], "dm": "here you go 🙌 <link>", "reply": ["sent 🙌 check your DMs", "just sent it 🙌"]}]
 ```
-`dm` and `reply` are optional (defaults: `DM_DEFAULT_TEXT`, `DM_DEFAULT_REPLY` in config.py, the Eclip App Store link).
-A comment on that reel containing a keyword as a whole word (any case) gets one Instagram Private Reply DM, then the
-short public reply. Rule reels are read every poll, so the DM lands within `POLL_SECONDS`.
+`dm` and `reply` are optional (defaults: `DM_DEFAULT_TEXT`, `DM_DEFAULT_REPLIES` in config.py, the Eclip App Store
+link); `reply` may be a list, one is picked per comment. Keywords need 2+ letters. A comment on that reel containing a
+keyword as a whole word (any case, not an @mention) gets one Instagram Private Reply DM, then the short public reply.
+Rule reels among the newest ~28 posts are read every poll (DM within `POLL_SECONDS`); older ones only on the hourly
+sweep. Crude comments and comments seen at a reel's first sight never get a DM. `AUTO_POST=0` (shadow) sends none.
 - One DM per person per reel; a second keyword comment from them is skipped quietly.
 - Meta's limits: one Private Reply per comment, within 7 days of it. Non-followers get it in Message Requests.
-- A refused or timed-out DM is never retried: it becomes a Telegram card so Marcus can DM by hand.
-- The public "check your DMs" reply is allowed only once Instagram accepted that comment's DM; everywhere else the
-  content guard still blocks DM promises.
+- A refused or timed-out DM is never retried: it becomes a Telegram card so Marcus can DM by hand. So does a sent DM
+  whose public reply didn't post.
+- Only the rule's own reply text may say "check your DMs", and only once Instagram accepted that comment's DM;
+  everywhere else (drafts, catch-up, backfill) the content guard still blocks DM promises.
 - Change the rules, then redeploy (`railway up`). `/status` lists the live rules.
