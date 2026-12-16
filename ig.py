@@ -1,4 +1,4 @@
-"""Instagram Graph API, read + reply only. Every call is retried 3x. Nothing here hides or deletes."""
+"""Instagram Graph API: reads, replies, and keyword Private Reply DMs (dm_rules.json). Nothing here hides or deletes."""
 import datetime as dt
 import json
 import re
@@ -171,3 +171,18 @@ def author(cid):
 def reply(top_id, message):
     """Post a reply. Instagram only allows replies on TOP-level comments; thread replies get an @mention."""
     return _call(f"{top_id}/replies", {}, data={"message": message}).get("id")
+
+
+def private_reply(comment_id, text):
+    """One Private Reply DM to the author of `comment_id` (Meta allows one per comment, within 7 days of it).
+    JSON POST, never retried: a timeout may still have delivered it. Returns the message id."""
+    url = f"{BASE}/{config.IG_USER_ID}/messages?{urllib.parse.urlencode({'access_token': config.IG_TOKEN})}"
+    body = json.dumps({"recipient": {"comment_id": comment_id}, "message": {"text": text}}).encode()
+    req = urllib.request.Request(url, data=body, method="POST", headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=25) as r:
+            return json.load(r).get("message_id")
+    except urllib.error.HTTPError as e:
+        raise IGError(f"HTTP {e.code} on messages: {_error_body(e)}")
+    except Exception as e:  # timeouts, connection resets: outcome unknown
+        raise IGError(f"{type(e).__name__} on messages: {e}")

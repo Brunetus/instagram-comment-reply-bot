@@ -6,7 +6,8 @@
   daily:              a digest at DIGEST_HOUR
 
 Invariants (also the audit brief):
-  * Graph API only. Never hides, deletes, DMs, likes or follows. Never touches a browser session.
+  * Graph API only. Never hides, deletes, likes or follows. Never touches a browser session.
+  * DMs only as keyword Private Replies from dm_rules.json (Marc's own rules): one per person per reel, never retried.
   * Nothing is posted that Marcus did not approve, except the auto tier (emoji / one-word reactions) when AUTO_POST=1.
   * Right before ANY post, the thread is re-fetched; if Marcus already replied in the app, the bot stands down.
     An author the API will not name is treated as Marcus (stand down). A failed fetch stands down.
@@ -44,16 +45,19 @@ def _u16(s):
 
 # ---------- content rules (invariant: enforced in code, not just in the prompt) ----------
 _FORBIDDEN = re.compile(r"—|zero cod(e|ing)|no coding background|can'?t (read |write )?code|cannot code|non-? ?technical|"
-                        r"never written a line|don'?t (know how to )?code|i'?ll (dm|send|email|message)|dm'?e?d you|dm me|dm you|"
-                        r"check your dm|sent you|sending you|message me|inbox me|link below|link in bio|"
-                        r"\b(i will|i can|let me|gonna|going to)\s+(dm|send|email|message|share|drop|shoot)\b|"
-                        r"i'?ll (share|drop|shoot|post the link)|\bin (your|the) dms?\b|"
+                        r"never written a line|don'?t (know how to )?code|"
                         r"\b20x max\b|\bmax 20x\b", re.I)   # 2026-12-06: the plan is "Claude Ultra" now
+# DM talk: the bot never promises a DM it has not sent. The one exception is the public reply under a comment whose
+# keyword DM Instagram already accepted (dm_ok:<comment id> in kv), where "check your DMs" is simply true.
+_DM_TALK = re.compile(r"i'?ll (dm|send|email|message)|dm'?e?d you|dm me|dm you|"
+                      r"check your dm|sent you|sending you|message me|inbox me|link below|link in bio|"
+                      r"\b(i will|i can|let me|gonna|going to)\s+(dm|send|email|message|share|drop|shoot)\b|"
+                      r"i'?ll (share|drop|shoot|post the link)|\bin (your|the) dms?\b", re.I)
 
 
-def content_violation(text):
+def content_violation(text, dm_sent=False):
     norm = text.replace("’", "'").replace("‘", "'").replace("–", "-")
-    m = _FORBIDDEN.search(norm)
+    m = _FORBIDDEN.search(norm) or (None if dm_sent else _DM_TALK.search(norm))
     return m.group(0) if m else None
 
 
@@ -68,6 +72,10 @@ def tracked_media():
     for m in allm:
         if m["shortcode"] in config.FLAGSHIP:
             out.append((m, config.FLAGSHIP[m["shortcode"]]))
+    dm_reels = {r["reel"] for r in dm_rules()}
+    for m in allm:   # a keyword-DM reel is read every poll, so the DM goes out within POLL_SECONDS
+        if m["shortcode"] in dm_reels and not any(x[0]["id"] == m["id"] for x in out):
+            out.append((m, None))
     res = []
     for m, lab in out:
         label = lab or (m.get("caption") or m["shortcode"]).split("\n")[0][:40]
@@ -235,7 +243,7 @@ def post_reply(cm, text, status):
 
 def _post_reply(cm, text, status):
     cm = dict(cm)
-    bad = content_violation(text)
+    bad = content_violation(text, dm_sent=bool(state.get_kv(f"dm_ok:{cm['id']}")))
     if bad:
         state.update(cm["id"], status="flagged", reason=f"blocked: contains '{bad}'")
         log(f"blocked reply to @{cm['username']} (contains '{bad}')")
@@ -497,6 +505,88 @@ def flag_to_marcus(cm, thread, label, caption, note=None, pre=None):
 
 
 # ---------- the 10-minute poll ----------
+# ---------- keyword DMs (2026-12-16, Marc: "on this reel, if someone comments this, send them the package") ----------
+DM_WINDOW = 7 * 86400 - 3600   # Meta: a Private Reply must go out within 7 days of the comment (an hour of margin)
+_RULES_BAD = [""]
+
+
+def dm_rules():
+    """Valid rules from dm_rules.json: {"reel": shortcode, "keywords": [...], "dm": text?, "reply": text?}.
+    A missing or broken file means no rules (no DMs), never a crash."""
+    try:
+        with open(config.DM_RULES_FILE) as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return []
+    except ValueError as e:
+        if _RULES_BAD[0] != str(e):
+            _RULES_BAD[0] = str(e); log(f"dm_rules.json unreadable, no keyword DMs until fixed: {e}")
+        return []
+    out = []
+    for r in raw if isinstance(raw, list) else []:
+        kws = [k.strip() for k in (r.get("keywords") or []) if isinstance(k, str) and k.strip()] if isinstance(r, dict) else []
+        if not (isinstance(r, dict) and isinstance(r.get("reel"), str) and r["reel"].strip() and kws):
+            continue
+        out.append({"reel": r["reel"].strip(), "keywords": kws,
+                    "dm": (r.get("dm") or config.DM_DEFAULT_TEXT).strip(),
+                    "reply": (r.get("reply") or config.DM_DEFAULT_REPLY).strip()})
+    return out
+
+
+def dm_rule_for(cm, m):
+    """(rule, keyword) when this comment on this reel carries one of the reel's keywords as a whole word, else None."""
+    text = (cm.get("text") or "").replace("’", "'")
+    for r in dm_rules():
+        if r["reel"] != m.get("shortcode"):
+            continue
+        for kw in r["keywords"]:
+            if re.search(rf"(?<!\w){re.escape(kw)}(?!\w)", text, re.I):
+                return r, kw
+    return None
+
+
+def keyword_dm(cm, m, label, thread, rule, kw):
+    """One Private Reply DM with the rule's package, then the short public reply. One DM per person per reel."""
+    user = (cm.get("from") or {}).get("username", "?")
+    caption = m.get("caption") or ""
+    state.add_comment(cm, m["id"], m["shortcode"], "keyword", "new", reason=f"keyword DM: {kw}")
+    row = state.get(cm["id"])
+    if _drop_hate_handle(row):
+        return
+    key = f"dm_sent:{m['shortcode']}:{user.lower()}"
+    if state.get_kv(key):
+        state.update(cm["id"], status="skipped", tier="skip", reason=f"keyword {kw}: already DMed @{user} for this reel")
+        log(f"keyword dup: @{user} on {m['shortcode']}, no second DM")
+        return
+    if time.time() - _ts(cm["timestamp"]).timestamp() > DM_WINDOW:
+        flag_to_marcus(row, thread, label, caption, note=f"(🎯 keyword {kw}: too old for an automatic DM, send it by hand)")
+        state.update(cm["id"], tier="flag", needs_marcus=1, reason="keyword DM: comment older than 7 days")
+        return
+    for txt in (rule["dm"], rule["reply"]):
+        bad = content_violation(txt, dm_sent=True)
+        if bad:
+            flag_to_marcus(row, thread, label, caption, note=f"(🎯 keyword {kw}: rule text blocked ('{bad}'), nothing sent)")
+            state.update(cm["id"], tier="flag", needs_marcus=1, reason=f"keyword DM: rule text contains '{bad}'")
+            return
+    with _POST_LOCK:
+        try:
+            mid = ig.private_reply(cm["id"], rule["dm"])
+        except ig.IGError as e:
+            refused = str(e).startswith("HTTP 4")
+            if not refused:   # a timeout may have delivered it: never risk a second DM to this person
+                state.set_kv(key, json.dumps({"cid": cm["id"], "at": time.time(), "unknown": True}))
+            why = "Instagram refused the DM" if refused else "DM outcome unknown (may have gone through)"
+            log(f"keyword DM failed -> @{user}: {e}")
+            flag_to_marcus(row, thread, label, caption, note=f"(🎯 keyword {kw}: {why}: {str(e)[:90]}. Check, then DM by hand)")
+            state.update(cm["id"], tier="flag", needs_marcus=1, reason=f"keyword DM failed: {str(e)[:120]}")
+            return
+        state.set_kv(key, json.dumps({"cid": cm["id"], "at": time.time(), "mid": mid}))
+        state.set_kv(f"dm_ok:{cm['id']}", "1")
+        state.update(cm["id"], reason=f"keyword DM sent ({kw})")
+        log(f"keyword DM sent -> @{user} on {m['shortcode']} ({kw})")
+    post_reply(row, rule["reply"], "auto_posted")
+
+
 def process_comment(cm, m, label, fetched):
     """fetched: all comments pulled for this media this round (thread context)."""
     if state.seen(cm["id"]):
@@ -515,6 +605,10 @@ def process_comment(cm, m, label, fetched):
     if not any(c["id"] == cm["id"] for c in thread):   # the replies edge can lag a brand-new reply
         thread.append(cm)
     thread.sort(key=lambda c: c["timestamp"])          # API order is newest-first; cards and drafts read oldest-first
+    hit = dm_rule_for(cm, m)
+    if hit:   # a keyword comment on a keyword reel: the package DM, then a short public reply
+        keyword_dm(cm, m, label, thread, *hit)
+        return
     tier, reason, auto_text = classify.classify(cm, thread)
     if tier in ("skip", "signoff"):
         state.add_comment(cm, m["id"], m["shortcode"], tier, "skipped" if tier == "skip" else "signoff", reason=reason)
@@ -956,7 +1050,8 @@ def _status_text():
     lines += ["", f"Last 24h: auto emoji {c['auto_posted']} · auto drafts {c['auto_drafted']} · approved {c['approved_posted']} · edited {c['edited_posted']} · "
                   f"declined {c['declined']} · skipped {c['skipped']+c['signoff']} · you beat me to {c['answered_manually']}"
                   + (f" · errors {c['error']}" if c['error'] else ""),
-              f"Waiting on you: {waiting} · Auto-post: {'ON' if config.AUTO_POST else 'shadow'} · Paused: {_paused()}"]
+              f"Waiting on you: {waiting} · Auto-post: {'ON' if config.AUTO_POST else 'shadow'} · Paused: {_paused()}",
+              "Keyword DMs: " + (", ".join(f"{r['reel']} ({'/'.join(r['keywords'])})" for r in dm_rules()) or "none")]
     beat = float(state.get_kv("worker_beat", "0") or 0)
     if beat:
         lines.append(f"Instagram side last ticked {int(time.time() - beat) // 60} min ago")

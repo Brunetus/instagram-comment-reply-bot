@@ -35,7 +35,8 @@ cd src && ENV_FILE=../.env ANTHROPIC_API_KEY=... python3 -m bot.dry_run 2 5
 Shows how the last 2 days of real comments would have been tiered and drafts 5 flagged ones.
 
 ## Guardrails (what the bot will never do)
-- Graph API only. Never hides, deletes, likes, follows, DMs, or touches a browser session.
+- Graph API only. Never hides, deletes, likes, follows, or touches a browser session.
+- DMs only through keyword rules in `dm_rules.json` (see below). The file ships empty: no rules, no DMs.
 - Posts only (a) the auto tier when `AUTO_POST=1`, (b) what Marcus approved or typed on Telegram.
 - Re-fetches the thread right before every post; if Marcus already replied in the app, it stands down.
 - One reply per comment, ever. First sight of a reel records existing comments and acts on none of them.
@@ -46,3 +47,18 @@ Shows how the last 2 days of real comments would have been tiered and drafts 5 f
 Pinned cards are the review queue: every card still waiting on Marcus is pinned (silently), and it is unpinned as soon as it is settled by a tap, a typed reply, the catch-up, an answer in the app, or a deletion.
 `/pause` stops reading comments and auto-posting; your own taps and typed replies still post while paused.
 `AUTO_POST` defaults to `0` (shadow) if the variable is missing, so a misconfigured deploy never auto-posts.
+
+## Keyword DMs (comment a word, get the link)
+`dm_rules.json` is a list of rules Marcus sets per reel:
+```json
+[{"reel": "Dg5sCGyt9DW", "keywords": ["ECLIP"], "dm": "here you go 🙌 <link>", "reply": "sent 🙌 check your DMs (or message requests)"}]
+```
+`dm` and `reply` are optional (defaults: `DM_DEFAULT_TEXT`, `DM_DEFAULT_REPLY` in config.py, the Eclip App Store link).
+A comment on that reel containing a keyword as a whole word (any case) gets one Instagram Private Reply DM, then the
+short public reply. Rule reels are read every poll, so the DM lands within `POLL_SECONDS`.
+- One DM per person per reel; a second keyword comment from them is skipped quietly.
+- Meta's limits: one Private Reply per comment, within 7 days of it. Non-followers get it in Message Requests.
+- A refused or timed-out DM is never retried: it becomes a Telegram card so Marcus can DM by hand.
+- The public "check your DMs" reply is allowed only once Instagram accepted that comment's DM; everywhere else the
+  content guard still blocks DM promises.
+- Change the rules, then redeploy (`railway up`). `/status` lists the live rules.
