@@ -543,7 +543,7 @@ def dm_rules():
             kws = [kws]
         if not isinstance(kws, list) or not all(isinstance(k, str) for k in kws):
             continue
-        kws = [k.strip() for k in kws if len(k.strip()) >= 2]   # a 1-letter keyword would match half the comments
+        kws = [k.strip() for k in kws if len(_kw_norm(k)) >= 2]   # a 1-letter keyword would match half the comments
         dm, reply = _texts(r.get("dm"), [config.DM_DEFAULT_TEXT]), _texts(r.get("reply"), config.DM_DEFAULT_REPLIES)
         if not kws or dm is None or reply is None:
             continue
@@ -551,17 +551,42 @@ def dm_rules():
     return out
 
 
+def _kw_norm(s):
+    """Letters and digits only, lowercased: "E-Clip", "e.clip" and "#ECLIP" all become "eclip"."""
+    return re.sub(r"[\W_]+", "", s.lower())
+
+
+def _kw_candidates(text):
+    """Every run of 1 to 3 neighbouring words, squashed by _kw_norm, so "E clip" and "e - clip" read as "eclip".
+    @mentions are skipped. Matching is whole-run equality, never a substring, so "nice clip" is not "eclip"."""
+    parts = []
+    for w in text.split():
+        if w.startswith("@"):
+            parts.append(None)   # a mention breaks the run
+            continue
+        parts.extend(p.lower() for p in re.split(r"[\W_]+", w) if p)
+    out = set()
+    for i in range(len(parts)):
+        for n in (1, 2, 3):
+            run = parts[i:i + n]
+            if len(run) == n and None not in run:
+                out.add("".join(run))
+    return out
+
+
 def dm_rule_for(cm, m):
-    """(rule, keyword) when this comment on this reel carries one of the reel's keywords as a whole word (not an
-    @mention), else None. Crude or hateful comments never match: they take the normal path."""
+    """(rule, keyword) when this comment on this reel carries one of the reel's keywords, else None. Case, spaces,
+    hyphens, dots and # are ignored ("E clip", "e-clip", "#ECLIP"); @mentions never count. Typos are matched only
+    when listed as keywords. Crude or hateful comments never match: they take the normal path."""
     text = (cm.get("text") or "").replace("’", "'")
     if classify._CRUDE.search(text):
         return None
+    cands = _kw_candidates(text)
     for r in dm_rules():
         if r["reel"] != m.get("shortcode"):
             continue
         for kw in r["keywords"]:
-            if re.search(rf"(?<![\w@]){re.escape(kw)}(?!\w)", text, re.I):
+            if _kw_norm(kw) in cands:
                 return r, kw
     return None
 
