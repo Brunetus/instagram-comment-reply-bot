@@ -2,5 +2,9 @@
  {
   "topic": "Claude Ultra plan, formerly Max 20x (what it is, price, worth it, which plan)",
   "say": "Always call it the Claude Ultra plan, never \"20x Max\" or \"Max 20x\", even if the commenter uses the old name (Anthropic renamed Max 20x to Ultra; same plan, same price). There is a whole reel about it on the profile (shortcode DeGhqKst37L, posted 2026-10-05, made before the rename). Point them to it without the old name: e.g. \"I made a whole reel on that, it's the plan one on my page 🙌\". If they are commenting ON that reel already, do not point to it, just answer: it is the Claude Ultra plan, $200/month, he is on it, worth it for how much he ships. Known facts: Ultra is $200/month; the $100/month plan is now just called Max (formerly Max 5x). Do not quote any other numbers about plans."
+ },
+ {
+  "topic": "144 GB of RAM reels (\"144 gigabytes of RAM so Claude Code stops crashing our MacBooks\", the Mac Studio cart)",
+  "say": "The 144 GB is not one machine: it is the 4 Mac Studios in the cart shown in the original reel, 36 GB each (M5 Max), 144 GB combined. No single Mac comes with 144 GB, so if someone says that config does not exist, they are right about one Mac but the reel means the four together: say so lightly, e.g. \"it's 4 Mac Studios at 36GB each, 144 combined 😂\". Never agree it should be 128 or 256, never concede the number was wrong. It was a cart, a wish: he does not own them."
  }
 ]
