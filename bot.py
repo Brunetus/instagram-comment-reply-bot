@@ -137,7 +137,7 @@ def thread_of(top_id, fresh=False):
             _NODE_COOLDOWN[top_id] = now + 1800
         raise
     _PAGING_REFUSED.pop(top_id, None)
-    items = sorted(items, key=lambda c: c["timestamp"])
+    items = sorted(items, key=lambda c: c.get("timestamp") or "")
     _THREAD_CACHE[top_id] = (now, items)
     return [dict(c) for c in items]
 
@@ -551,7 +551,7 @@ def _raw_rules():
 def attach_dm_rules(allm):
     """Tie each waiting rule to ONE reel: the first post in its window whose caption has every phrase. The choice is
     remembered, so a later post never joins in and a caption edit never drops it. Only when the chosen reel is gone from
-    the newest posts AND another one matches (deleted and reposted) does the rule move."""
+    the WHOLE account and another one matches (deleted and reposted) does the rule move: an old reel is not a deleted one."""
     for r in _raw_rules():
         spec = _attach_spec(r)
         if not spec:
@@ -560,11 +560,20 @@ def attach_dm_rules(allm):
         cur = state.get_kv(key)
         if cur and any(m["shortcode"] == cur for m in allm):
             continue
-        hits = [m for m in allm if since <= _ts(m["timestamp"]).timestamp() < until
+        hits = [m for m in allm if m.get("timestamp") and since <= _ts(m["timestamp"]).timestamp() < until
                 and all(x in _kw_norm(m.get("caption") or "") for x in ph)]
+        if hits and cur:
+            try:
+                if any(m["shortcode"] == cur for m in ig.all_media()):
+                    continue
+            except ig.IGError:   # can't tell: stay put
+                continue
         if hits:
-            new = min(hits, key=lambda m: _ts(m["timestamp"]))["shortcode"]
+            hit = min(hits, key=lambda m: _ts(m["timestamp"]))
+            new = hit["shortcode"]
             state.set_kv(key, new)
+            if state.media_bootstrapped(hit["id"]):   # the bot met this reel before the rule did: poll_once goes back
+                state.set_kv(f"dm_catch:{new}", "1")  # for keyword comments recorded at first sight
             log(f"keyword rule {r.get('keywords')} attached to reel {new}" + (f" (was {cur})" if cur else ""))
 
 
@@ -714,7 +723,7 @@ def process_comment(cm, m, label, fetched):
             pass
     if not any(c["id"] == cm["id"] for c in thread):   # the replies edge can lag a brand-new reply
         thread.append(cm)
-    thread.sort(key=lambda c: c["timestamp"])          # API order is newest-first; cards and drafts read oldest-first
+    thread.sort(key=lambda c: c.get("timestamp") or "")          # API order is newest-first; cards and drafts read oldest-first
     hit = dm_rule_for(cm, m)
     if hit:   # a keyword comment on a keyword reel: the package DM, then a short public reply
         keyword_dm(cm, m, label, thread, *hit)
@@ -807,7 +816,7 @@ def _catchup_one(row):
                 tg.delete(row["tg_msg_id"]) or tg.edit(row["tg_msg_id"], f"✋ already answered @{row['username']}")
             return 0
         if not any(c["id"] == cm["id"] for c in thread):
-            thread.append(cm); thread.sort(key=lambda c: c["timestamp"])
+            thread.append(cm); thread.sort(key=lambda c: c.get("timestamp") or "")
         md = state.media(row["media_id"]) or {}
         m = {"id": row["media_id"], "shortcode": row["shortcode"], "caption": md.get("caption") or ""}
         label = md.get("label") or row["shortcode"]
@@ -1061,7 +1070,7 @@ def settle_short_cards():
 
 def _bootstrap(m, label, fetched):
     n = 0
-    for c in sorted(fetched, key=lambda c: c["timestamp"]):
+    for c in sorted(fetched, key=lambda c: c.get("timestamp") or ""):
         if state.seen(c["id"]):
             continue
         hit = dm_rule_for(c, m)
@@ -1078,6 +1087,30 @@ def _bootstrap(m, label, fetched):
     log(f"bootstrapped {label}: {n} existing comments recorded, not acted on")
 
 
+def _dm_early_comments(m, label):
+    """The rule attached to a reel the bot had already met: DM the keyword comments it only recorded at first sight.
+    Anyone Marcus already answered is left alone, and keyword_dm's own guards (one per person, 7 days) still apply."""
+    fetched = ig.comments(m["id"], max_pages=None)
+    state.set_kv(f"dm_catch:{m['shortcode']}", "")   # once only, whatever happens below
+    mine = {c.get("parent_id") for c in fetched if (c.get("from") or {}).get("username") == ME}
+    for c in sorted(fetched, key=lambda c: c.get("timestamp") or ""):
+        if (c.get("from") or {}).get("username") == ME or c["id"] in mine or c.get("parent_id") in mine - {None}:
+            continue
+        if (state.get(c["id"]) or {}).get("status") != "preexisting":
+            continue
+        hit = dm_rule_for(c, m)
+        if hit and hit[0]["attached"]:
+            top = c.get("parent_id") or c["id"]
+            thread = sorted((x for x in fetched if x["id"] == top or x.get("parent_id") == top),
+                            key=lambda x: x.get("timestamp") or "")
+            state.update(c["id"], status="new", tier="keyword")
+            try:
+                keyword_dm(c, m, label, thread, *hit)
+            except Exception as e:
+                state.update(c["id"], status="error", reason=str(e)[:200])
+                log("error on early comment", c["id"], repr(e)); traceback.print_exc()
+
+
 def poll_once():
     seen_new = 0
     for m, label in tracked_media():
@@ -1086,12 +1119,14 @@ def poll_once():
                 # first sight of a reel: record everything already there and do NOT act on it
                 _bootstrap(m, label, ig.comments(m["id"], max_pages=None))
                 continue
+            if state.get_kv(f"dm_catch:{m['shortcode']}"):
+                _dm_early_comments(m, label)
             fetched = ig.comments(m["id"], max_pages=2,
                                   stop=lambda items: bool(items) and any(state.seen(c["id"]) for c in items))   # page 2 only on a burst
         except ig.IGError as e:
             log(f"poll: skipping {label} this round: {e}")
             continue
-        for c in sorted(fetched, key=lambda c: c["timestamp"]):
+        for c in sorted(fetched, key=lambda c: c.get("timestamp") or ""):
             if state.seen(c["id"]):
                 continue
             seen_new += 1
@@ -1112,14 +1147,16 @@ def sweep():
     since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=config.SWEEP_HOURS)).strftime("%Y-%m-%dT%H:%M:%S+0000")
     tracked = {m["id"] for m, _ in tracked_media()}
     n = 0
-    for m in ig.all_media():
+    everything = ig.all_media()
+    attach_dm_rules(everything)   # a reel posted since tracked_media() ran must not be met without its rule
+    for m in everything:
         if m["id"] in tracked:
             continue   # the hot 7 are polled every POLL_SECONDS already
         label = (m.get("caption") or m["shortcode"]).split("\n")[0][:40]
         state.set_kv("worker_beat", time.time())
         try:
             state.upsert_media(m, label)
-            stop = lambda items: bool(items) and all(c["timestamp"] < since or state.seen(c["id"]) for c in items)
+            stop = lambda items: bool(items) and all((c.get("timestamp") or "") < since or state.seen(c["id"]) for c in items)
             fetched = ig.comments(m["id"], max_pages=4, stop=stop)
             if not state.media_bootstrapped(m["id"]):
                 _bootstrap(m, label, fetched)
@@ -1127,8 +1164,8 @@ def sweep():
         except ig.IGError as e:
             log(f"sweep: skipping {label}: {e}")
             continue
-        for c in sorted(fetched, key=lambda c: c["timestamp"]):
-            if c["timestamp"] < since or state.seen(c["id"]):
+        for c in sorted(fetched, key=lambda c: c.get("timestamp") or ""):
+            if (c.get("timestamp") or "") < since or state.seen(c["id"]):
                 continue
             try:
                 process_comment(c, m, label, fetched); n += 1
