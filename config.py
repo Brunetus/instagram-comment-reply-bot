@@ -41,6 +41,7 @@ WEB_SEARCHES = int(env("WEB_SEARCHES", "1"))
 
 DATA_DIR = env("DATA_DIR", os.path.join(os.path.dirname(__file__), "data"))
 POLL_SECONDS = int(env("POLL_SECONDS", "600"))
+FAST_POLL_SECONDS = max(15, int(env("FAST_POLL_SECONDS", "30")))   # keyword comments on rules marked "fast"
 TZ = env("TZ", "America/Los_Angeles")
 DIGEST_HOUR = int(env("DIGEST_HOUR", "9"))
 AUTO_POST = env("AUTO_POST", "0") == "1"          # default shadow; set AUTO_POST=1 on Railway to post the auto tier
