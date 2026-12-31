@@ -72,6 +72,7 @@ def tracked_media():
     for m in allm:
         if m["shortcode"] in config.FLAGSHIP:
             out.append((m, config.FLAGSHIP[m["shortcode"]]))
+    attach_dm_rules(allm)
     dm_reels = {r["reel"] for r in dm_rules()}
     for m in allm:   # a keyword-DM reel is read every poll, so the DM goes out within POLL_SECONDS
         if m["shortcode"] in dm_reels and not any(x[0]["id"] == m["id"] for x in out):
@@ -522,8 +523,54 @@ def _texts(v, default):
     return [x.strip() for x in v]
 
 
+def _attach_spec(r):
+    """(kv key, normalized phrases, since, until) for a rule written before its reel is posted, else None. Such a rule has no
+    "reel" but "caption_has": [phrases, all required] and "since"/"until": "YYYY-MM-DDTHH:MM:SS+0000", the posting window. Malformed means None."""
+    ph, since, until = r.get("caption_has"), r.get("since"), r.get("until")
+    if r.get("reel") or not isinstance(ph, list) or not ph or not all(isinstance(x, str) for x in ph):
+        return None
+    ph = [_kw_norm(x) for x in ph]
+    try:
+        since_ts, until_ts = _ts(since).timestamp(), _ts(until).timestamp()
+    except (TypeError, ValueError):
+        return None
+    if not all(len(x) >= 5 for x in ph):   # a tiny phrase would match any caption
+        return None
+    return "dm_attach:" + hashlib.sha1(json.dumps([ph, since]).encode()).hexdigest()[:16], ph, since_ts, until_ts
+
+
+def _raw_rules():
+    try:
+        with open(config.DM_RULES_FILE) as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return [r for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []
+
+
+def attach_dm_rules(allm):
+    """Tie each waiting rule to ONE reel: the first post in its window whose caption has every phrase. The choice is
+    remembered, so a later post never joins in and a caption edit never drops it. Only when the chosen reel is gone from
+    the newest posts AND another one matches (deleted and reposted) does the rule move."""
+    for r in _raw_rules():
+        spec = _attach_spec(r)
+        if not spec:
+            continue
+        key, ph, since, until = spec
+        cur = state.get_kv(key)
+        if cur and any(m["shortcode"] == cur for m in allm):
+            continue
+        hits = [m for m in allm if since <= _ts(m["timestamp"]).timestamp() < until
+                and all(x in _kw_norm(m.get("caption") or "") for x in ph)]
+        if hits:
+            new = min(hits, key=lambda m: _ts(m["timestamp"]))["shortcode"]
+            state.set_kv(key, new)
+            log(f"keyword rule {r.get('keywords')} attached to reel {new}" + (f" (was {cur})" if cur else ""))
+
+
 def dm_rules():
     """Valid rules from dm_rules.json: {"reel": shortcode, "keywords": [...], "dm": text?, "reply": text or [texts]?}.
+    A rule with "caption_has" instead of "reel" stays out of this list until attach_dm_rules has found its reel.
     A missing, unreadable or malformed file or rule means no DMs for it, never a crash (tracked_media depends on this)."""
     try:
         with open(config.DM_RULES_FILE) as f:
@@ -536,7 +583,11 @@ def dm_rules():
         return []
     out = []
     for r in raw if isinstance(raw, list) else []:
-        if not isinstance(r, dict) or not isinstance(r.get("reel"), str) or not r["reel"].strip():
+        if not isinstance(r, dict):
+            continue
+        spec = _attach_spec(r)
+        reel = state.get_kv(spec[0]) if spec else r.get("reel")
+        if not isinstance(reel, str) or not reel.strip():
             continue
         kws = r.get("keywords")
         if isinstance(kws, str):   # "ECLIP" means ["ECLIP"], never one keyword per letter
@@ -547,7 +598,7 @@ def dm_rules():
         dm, reply = _texts(r.get("dm"), [config.DM_DEFAULT_TEXT]), _texts(r.get("reply"), config.DM_DEFAULT_REPLIES)
         if not kws or dm is None or reply is None:
             continue
-        out.append({"reel": r["reel"].strip(), "keywords": kws, "dm": dm[0], "reply": reply})
+        out.append({"reel": reel.strip(), "keywords": kws, "dm": dm[0], "reply": reply, "attached": bool(spec)})
     return out
 
 
@@ -1010,11 +1061,21 @@ def settle_short_cards():
 
 def _bootstrap(m, label, fetched):
     n = 0
-    for c in fetched:
+    for c in sorted(fetched, key=lambda c: c["timestamp"]):
+        if state.seen(c["id"]):
+            continue
+        hit = dm_rule_for(c, m)
+        if hit and hit[0]["attached"]:   # the rule was waiting for this brand-new reel: its first commenters get the DM too
+            try:
+                process_comment(c, m, label, fetched)
+            except Exception as e:
+                if state.seen(c["id"]):
+                    state.update(c["id"], status="error", reason=str(e)[:200])
+                log("error on comment", c["id"], repr(e)); traceback.print_exc()
         if not state.seen(c["id"]):
             state.add_comment(c, m["id"], m["shortcode"], "preexisting", "preexisting"); n += 1
     state.mark_bootstrapped(m["id"])
-    log(f"bootstrapped {label}: {n} existing comments recorded, none acted on")
+    log(f"bootstrapped {label}: {n} existing comments recorded, not acted on")
 
 
 def poll_once():
@@ -1110,7 +1171,9 @@ def _status_text():
                   f"declined {c['declined']} · skipped {c['skipped']+c['signoff']} · you beat me to {c['answered_manually']}"
                   + (f" · errors {c['error']}" if c['error'] else ""),
               f"Waiting on you: {waiting} · Auto-post: {'ON' if config.AUTO_POST else 'shadow'} · Paused: {_paused()}",
-              "Keyword DMs: " + (", ".join(f"{r['reel']} ({'/'.join(r['keywords'])})" for r in dm_rules()) or "none")]
+              "Keyword DMs: " + (", ".join(f"{r['reel']} ({'/'.join(r['keywords'])})" for r in dm_rules()) or "none")
+              + "".join(f" · waiting for its reel: {r.get('keywords', ['?'])[0]}" for r in _raw_rules()
+                        if (sp := _attach_spec(r)) and not state.get_kv(sp[0]))]
     beat = float(state.get_kv("worker_beat", "0") or 0)
     if beat:
         lines.append(f"Instagram side last ticked {int(time.time() - beat) // 60} min ago")

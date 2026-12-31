@@ -57,7 +57,12 @@ Pinned cards are the review queue: every card still waiting on Marcus is pinned 
 link); `reply` may be a list, one is picked per comment. Keywords need 2+ letters. A comment on that reel containing a
 keyword as a whole word (any case, not an @mention) gets one Instagram Private Reply DM, then the short public reply.
 Rule reels among the newest ~28 posts are read every poll (DM within `POLL_SECONDS`); older ones only on the hourly
-sweep. Crude comments and comments seen at a reel's first sight never get a DM. `AUTO_POST=0` (shadow) sends none.
+sweep. Crude comments and comments seen at a reel's first sight never get a DM (except on
+a reel its rule was waiting for, below). `AUTO_POST=0` (shadow) sends none.
+- A rule can be written before its reel is posted: leave out `reel` and give `caption_has` (phrases the caption must all
+  contain, letters and digits compared) plus a `since`/`until` posting window. It attaches to the first matching post only,
+  remembers it, and moves only if that post is gone and another matches (deleted and reposted). Comments left before the
+  bot first saw that reel get the DM too. `/status` shows a rule still waiting for its reel.
 - One DM per person per reel; a second keyword comment from them is skipped quietly.
 - Meta's limits: one Private Reply per comment, within 7 days of it. Non-followers get it in Message Requests.
 - A refused or timed-out DM is never retried: it becomes a Telegram card so Marcus can DM by hand. So does a sent DM
