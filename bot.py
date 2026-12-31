@@ -62,6 +62,9 @@ def content_violation(text, dm_sent=False):
 
 
 # ---------- media ----------
+_FAST_MEDIA = {}   # shortcode -> (media, label) for rules with "fast": true, refreshed by every tracked_media()
+
+
 def tracked_media():
     """NEWEST_N most recent non-flagship reels + every flagship, with a short label each."""
     allm = ig.media(limit=config.NEWEST_N + 25)
@@ -81,6 +84,8 @@ def tracked_media():
         label = lab or (m.get("caption") or m["shortcode"]).split("\n")[0][:40]
         state.upsert_media(m, label)
         res.append((m, label))
+    fast = {r["reel"] for r in dm_rules() if r["fast"]}
+    _FAST_MEDIA.clear(); _FAST_MEDIA.update({m["shortcode"]: (m, lab) for m, lab in res if m["shortcode"] in fast})
     return res
 
 
@@ -547,7 +552,7 @@ def dm_rules():
         dm, reply = _texts(r.get("dm"), [config.DM_DEFAULT_TEXT]), _texts(r.get("reply"), config.DM_DEFAULT_REPLIES)
         if not kws or dm is None or reply is None:
             continue
-        out.append({"reel": r["reel"].strip(), "keywords": kws, "dm": dm[0], "reply": reply})
+        out.append({"reel": r["reel"].strip(), "keywords": kws, "dm": dm[0], "reply": reply, "fast": r.get("fast") is True})
     return out
 
 
@@ -1017,6 +1022,25 @@ def _bootstrap(m, label, fetched):
     log(f"bootstrapped {label}: {n} existing comments recorded, none acted on")
 
 
+def poll_fast_reels():
+    """Every FAST_POLL_SECONDS: the newest comments of the rule reels marked "fast", keyword comments only, so the DM
+    leaves within half a minute. Everything else waits for the normal poll. Runs on the Instagram thread like the poll
+    itself, so no comment is ever handled twice at once. One reel-level call per reel, no comment-node calls."""
+    for m, label in list(_FAST_MEDIA.values()):
+        if not state.media_bootstrapped(m["id"]):
+            continue
+        fetched = ig.comments(m["id"], max_pages=1)
+        for c in sorted(fetched, key=lambda c: c.get("timestamp") or ""):
+            if state.seen(c["id"]) or not dm_rule_for(c, m):
+                continue
+            try:
+                process_comment(c, m, label, fetched)
+            except Exception as e:
+                if state.seen(c["id"]):
+                    state.update(c["id"], status="error", reason=str(e)[:200])
+                log("error on fast comment", c["id"], repr(e)); traceback.print_exc()
+
+
 def poll_once():
     seen_new = 0
     for m, label in tracked_media():
@@ -1025,8 +1049,11 @@ def poll_once():
                 # first sight of a reel: record everything already there and do NOT act on it
                 _bootstrap(m, label, ig.comments(m["id"], max_pages=None))
                 continue
+            # page 2 only on a burst. On a fast reel "one seen" proves nothing (the fast poll takes keyword comments
+            # out of order), so page 2 is skipped only when the whole first page is known
+            known = all if m["shortcode"] in _FAST_MEDIA else any
             fetched = ig.comments(m["id"], max_pages=2,
-                                  stop=lambda items: bool(items) and any(state.seen(c["id"]) for c in items))   # page 2 only on a burst
+                                  stop=lambda items: bool(items) and known(state.seen(c["id"]) for c in items))
         except ig.IGError as e:
             log(f"poll: skipping {label} this round: {e}")
             continue
@@ -1399,10 +1426,20 @@ def _ig_worker():
     Telegram tap wait; posting itself is serialised with the taps through _POST_LOCK in post_reply."""
     next_poll = 0.0
     next_sweep = time.time() + 120   # first full-account sweep 2 min after start (bootstraps every reel, acts on none)
+    next_fast = 0.0
     errors = 0
     state.set_kv("worker_beat", time.time())
     while True:
         try:
+            # 0) keyword comments on the fast reels
+            if time.time() >= next_fast and time.time() < next_poll:   # a due poll reads them anyway
+                next_fast = time.time() + config.FAST_POLL_SECONDS
+                if _FAST_MEDIA and not _paused():
+                    try:
+                        poll_fast_reels()
+                    except ig.IGError as e:   # Instagram said no: ease off, the normal poll still covers the reel
+                        next_fast = time.time() + 300
+                        log(f"fast poll: {str(e)[:150]}, next try in 5 min")
             # 1) Instagram poll
             if time.time() >= next_poll:
                 next_poll = time.time() + config.POLL_SECONDS

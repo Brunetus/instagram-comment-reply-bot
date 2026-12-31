@@ -58,6 +58,7 @@ link); `reply` may be a list, one is picked per comment. Keywords need 2+ letter
 keyword as a whole word (any case, not an @mention) gets one Instagram Private Reply DM, then the short public reply.
 Rule reels among the newest ~28 posts are read every poll (DM within `POLL_SECONDS`); older ones only on the hourly
 sweep. Crude comments and comments seen at a reel's first sight never get a DM. `AUTO_POST=0` (shadow) sends none.
+- `"fast": true` on a rule: its reel is checked for keyword comments every `FAST_POLL_SECONDS` (30), not every 10 min.
 - One DM per person per reel; a second keyword comment from them is skipped quietly.
 - Meta's limits: one Private Reply per comment, within 7 days of it. Non-followers get it in Message Requests.
 - A refused or timed-out DM is never retried: it becomes a Telegram card so Marcus can DM by hand. So does a sent DM
